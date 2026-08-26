@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Semester — a calmer todo</title>
+<meta name="description" content="A calm todo app for college: due dates, notes, files, links, courses." />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-mark">◐</span>
+        <div>
+          <h1>Semester</h1>
+          <p class="tagline">a calmer todo</p>
+        </div>
+      </div>
+
+      <nav class="filters" id="filters">
+        <button class="filter active" data-filter="all"><span class="fi">☰</span> All <span class="count" data-count="all">0</span></button>
+        <button class="filter" data-filter="today"><span class="fi">☀</span> Today <span class="count" data-count="today">0</span></button>
+        <button class="filter" data-filter="upcoming"><span class="fi">↗</span> Upcoming <span class="count" data-count="upcoming">0</span></button>
+        <button class="filter" data-filter="overdue"><span class="fi">⚠</span> Overdue <span class="count" data-count="overdue">0</span></button>
+        <button class="filter" data-filter="done"><span class="fi">✓</span> Done <span class="count" data-count="done">0</span></button>
+      </nav>
+
+      <div class="courses-head">
+        <span>Courses</span>
+        <button id="manageCourses" title="Add a course" class="icon-btn">＋</button>
+      </div>
+      <nav class="courses" id="courseList"></nav>
+
+      <div class="sidebar-foot">
+        <div class="progress-wrap" title="Completed tasks">
+          <div class="progress-bar"><span id="progressFill"></span></div>
+          <span class="progress-label" id="progressLabel">0%</span>
+        </div>
+        <div class="foot-actions">
+          <button id="exportBtn" class="ghost-btn" title="Download a backup">Export</button>
+          <button id="importBtn" class="ghost-btn" title="Restore from a backup">Import</button>
+          <button id="themeBtn" class="ghost-btn" title="Toggle theme">◑</button>
+        </div>
+        <input type="file" id="importFile" accept="application/json" hidden />
+      </div>
+    </aside>
+
+    <!-- Main -->
+    <main class="main">
+      <header class="main-head">
+        <div class="greeting">
+          <h2 id="greeting">Hello</h2>
+          <p id="dateline"></p>
+        </div>
+        <div class="search-wrap">
+          <input type="search" id="search" placeholder="Search tasks…  (press /)" autocomplete="off" />
+          <select id="sort" title="Sort tasks">
+            <option value="due">Sort: Due date</option>
+            <option value="priority">Sort: Priority</option>
+            <option value="created">Sort: Newest</option>
+            <option value="alpha">Sort: A–Z</option>
+          </select>
+        </div>
+      </header>
+
+      <!-- Quick add -->
+      <form class="quick-add" id="quickAdd" autocomplete="off">
+        <button type="button" class="qa-check" aria-hidden="true">＋</button>
+        <input type="text" id="qaTitle" placeholder="Add a task…  try “Essay draft #ENGL101 !high tomorrow 5pm”" />
+        <button type="button" id="qaMore" class="qa-more" title="More options">Details</button>
+        <button type="submit" class="qa-add">Add</button>
+
+        <div class="qa-details" id="qaDetails" hidden>
+          <div class="qa-row">
+            <label>Due<input type="datetime-local" id="qaDue" /></label>
+            <label>Priority
+              <select id="qaPriority">
+                <option value="0">None</option>
+                <option value="1">Low</option>
+                <option value="2">Medium</option>
+                <option value="3">High</option>
+              </select>
+            </label>
+            <label>Course
+              <select id="qaCourse"><option value="">—</option></select>
+            </label>
+          </div>
+          <textarea id="qaNotes" placeholder="Notes… (supports plain text)"></textarea>
+          <div class="qa-row">
+            <input type="url" id="qaLink" placeholder="Add a link (https://…)" />
+            <label class="file-label">Attach files
+              <input type="file" id="qaFiles" multiple hidden />
+            </label>
+          </div>
+          <div class="qa-attachments" id="qaAttachments"></div>
+        </div>
+      </form>
+
+      <section class="list" id="list"></section>
+
+      <div class="empty" id="empty" hidden>
+        <div class="empty-mark">◍</div>
+        <p id="emptyText">Nothing here yet. What needs doing?</p>
+      </div>
+    </main>
+  </div>
+
+  <!-- Detail / edit drawer -->
+  <div class="drawer-scrim" id="scrim" hidden></div>
+  <aside class="drawer" id="drawer" hidden aria-hidden="true"></aside>
+
+  <!-- Toast -->
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
