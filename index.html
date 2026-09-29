@@ -1,122 +1,39 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Semester — a calmer todo</title>
-<meta name="description" content="A calm todo app for college: due dates, notes, files, links, courses." />
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="styles.css" />
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#faf9f6"><meta name="todo-companion" content="v2">
+  <title>todo — what's on your mind?</title><link rel="stylesheet" href="styles.css?v=20260929-public">
 </head>
 <body>
-  <div class="app">
-    <!-- Sidebar -->
-    <aside class="sidebar">
-      <div class="brand">
-        <span class="brand-mark">◐</span>
-        <div>
-          <h1>Semester</h1>
-          <p class="tagline">a calmer todo</p>
-        </div>
+  <header class="topbar"><a href="./" class="brand">todo<span>・</span></a><span id="saveStatus" role="status">Saved here</span><button id="settingsButton" class="icon-button" aria-label="Settings" title="Settings" type="button">···</button></header>
+  <main class="desk">
+    <section class="freewrite" aria-label="A space to write">
+      <div id="writingHistory" class="writing-history"></div>
+      <div id="composer" class="composer">
+        <label for="note" class="sr-only">What's on your mind?</label>
+        <textarea id="note" rows="1" placeholder="What's on your mind?" aria-describedby="keyboardHint" disabled></textarea>
+        <div id="inspiration" class="inspiration" tabindex="0" hidden><p id="inspirationText"></p><span id="inspirationSource"></span></div>
+        <div class="writing-tools"><span id="keyboardHint"><kbd>enter</kbd> to make room <span>·</span> <kbd>shift enter</kbd> for a new line</span><button id="modeButton" aria-label="Switch between task and inspiration modes, Shift Tab" title="Switch mode · Shift Tab">task <span>⇤</span></button><button id="submitThought" class="icon-button" aria-label="Turn this thought into tasks" title="Send · Enter">↵</button></div>
       </div>
-
-      <nav class="filters" id="filters">
-        <button class="filter active" data-filter="all"><span class="fi">☰</span> All <span class="count" data-count="all">0</span></button>
-        <button class="filter" data-filter="today"><span class="fi">☀</span> Today <span class="count" data-count="today">0</span></button>
-        <button class="filter" data-filter="upcoming"><span class="fi">↗</span> Upcoming <span class="count" data-count="upcoming">0</span></button>
-        <button class="filter" data-filter="overdue"><span class="fi">⚠</span> Overdue <span class="count" data-count="overdue">0</span></button>
-        <button class="filter" data-filter="done"><span class="fi">✓</span> Done <span class="count" data-count="done">0</span></button>
-      </nav>
-
-      <div class="courses-head">
-        <span>Courses</span>
-        <button id="manageCourses" title="Add a course" class="icon-btn">＋</button>
-      </div>
-      <nav class="courses" id="courseList"></nav>
-
-      <div class="sidebar-foot">
-        <div class="progress-wrap" title="Completed tasks">
-          <div class="progress-bar"><span id="progressFill"></span></div>
-          <span class="progress-label" id="progressLabel">0%</span>
-        </div>
-        <div class="foot-actions">
-          <button id="exportBtn" class="ghost-btn" title="Download a backup">Export</button>
-          <button id="importBtn" class="ghost-btn" title="Restore from a backup">Import</button>
-          <button id="themeBtn" class="ghost-btn" title="Toggle theme">◑</button>
-        </div>
-        <input type="file" id="importFile" accept="application/json" hidden />
-      </div>
-    </aside>
-
-    <!-- Main -->
-    <main class="main">
-      <header class="main-head">
-        <div class="greeting">
-          <h2 id="greeting">Hello</h2>
-          <p id="dateline"></p>
-        </div>
-        <div class="search-wrap">
-          <input type="search" id="search" placeholder="Search tasks…  (press /)" autocomplete="off" />
-          <select id="sort" title="Sort tasks">
-            <option value="due">Sort: Due date</option>
-            <option value="priority">Sort: Priority</option>
-            <option value="created">Sort: Newest</option>
-            <option value="alpha">Sort: A–Z</option>
-          </select>
-        </div>
-      </header>
-
-      <!-- Quick add -->
-      <form class="quick-add" id="quickAdd" autocomplete="off">
-        <button type="button" class="qa-check" aria-hidden="true">＋</button>
-        <input type="text" id="qaTitle" placeholder="Add a task…  try “Essay draft #ENGL101 !high tomorrow 5pm”" />
-        <button type="button" id="qaMore" class="qa-more" title="More options">Details</button>
-        <button type="submit" class="qa-add">Add</button>
-
-        <div class="qa-details" id="qaDetails" hidden>
-          <div class="qa-row">
-            <label>Due<input type="datetime-local" id="qaDue" /></label>
-            <label>Priority
-              <select id="qaPriority">
-                <option value="0">None</option>
-                <option value="1">Low</option>
-                <option value="2">Medium</option>
-                <option value="3">High</option>
-              </select>
-            </label>
-            <label>Course
-              <select id="qaCourse"><option value="">—</option></select>
-            </label>
-          </div>
-          <textarea id="qaNotes" placeholder="Notes… (supports plain text)"></textarea>
-          <div class="qa-row">
-            <input type="url" id="qaLink" placeholder="Add a link (https://…)" />
-            <label class="file-label">Attach files
-              <input type="file" id="qaFiles" multiple hidden />
-            </label>
-          </div>
-          <div class="qa-attachments" id="qaAttachments"></div>
-        </div>
-      </form>
-
-      <section class="list" id="list"></section>
-
-      <div class="empty" id="empty" hidden>
-        <div class="empty-mark">◍</div>
-        <p id="emptyText">Nothing here yet. What needs doing?</p>
-      </div>
-    </main>
-  </div>
-
-  <!-- Detail / edit drawer -->
-  <div class="drawer-scrim" id="scrim" hidden></div>
-  <aside class="drawer" id="drawer" hidden aria-hidden="true"></aside>
-
-  <!-- Toast -->
-  <div class="toast" id="toast" hidden></div>
-
-  <script src="app.js"></script>
-</body>
-</html>
+      <p id="aiStatus" class="status" role="status"></p>
+    </section>
+    <aside class="task-rail" aria-label="Your tasks"><div class="rail-heading"><h1>From your thoughts</h1><span id="taskCount">0</span></div><div id="assignments"></div><details id="completed"><summary>Done <span id="doneCount">0</span></summary><div id="doneTasks"></div></details></aside>
+  </main>
+  <details id="courseworkDock" class="coursework-dock">
+    <summary><span class="dock-mark" aria-hidden="true">⌁</span><span>Coursework</span><span id="courseworkCount">0</span><span class="dock-chevron" aria-hidden="true">⌃</span></summary>
+    <div class="dock-content"><div class="dock-heading"><span>Quietly keeping up.</span><button id="refreshCoursework" class="icon-button" aria-label="Refresh coursework" title="Refresh coursework">↻</button></div>
+      <p id="companionStatus" class="subtle">Checking for your companion…</p>
+      <details id="installHelp"><summary>Install once, then leave it to us.</summary><p>Download and unzip the <a href="coursework-companion.zip" download>companion</a>. In Chrome or Brave's Extensions page, enable Developer mode and choose <strong>Load unpacked</strong>, then select the extension folder. Reload this page once after installing.</p><p>Your signed-in PrairieLearn courses and Canvas assignments sync automatically. If a session expires, sign in normally; syncing resumes on its own.</p></details>
+      <div id="sourceStatuses" class="source-statuses"></div><div id="courseworkItems"></div>
+      <div class="reference-heading"><h2>References</h2><button id="addReference" class="icon-button" aria-label="Add a PDF reference">＋</button></div><div id="references"></div>
+    </div>
+  </details>
+  <input id="importFile" type="file" accept="application/json,.json" hidden><input id="pdfFile" type="file" accept="application/pdf,.pdf" hidden>
+  <dialog id="settingsDialog"><form id="settingsForm"><button type="button" class="close" data-close="settingsDialog" aria-label="Close">×</button><span class="eyebrow">A FEW SMALL DETAILS</span><h2>Make yourself at home.</h2><label for="apiUrl">AI backend URL</label><input id="apiUrl" type="url" placeholder="https://your-project.vercel.app"><p class="subtle">AI is ready for everyone. Submitted thoughts and requested PDF summaries are sent to Gemini; coursework sync stays in your browser.</p><button class="primary">Save settings</button><button type="button" id="restoreData" class="quiet">Restore a backup</button><a class="quiet" href="classic.html">Old tasks ↗</a><button type="button" id="exportData" class="quiet">Export coursework & notes</button></form></dialog>
+  <dialog id="reviewDialog"><button class="close" data-close="reviewDialog" aria-label="Close">×</button><span class="eyebrow">A QUICK LOOK</span><h2 id="reviewTitle">Ready to bring these in?</h2><p id="reviewInfo"></p><div id="reviewItems"></div><button id="confirmImport" class="primary">Add to my coursework</button></dialog>
+  <dialog id="referenceDialog"><button class="close" data-close="referenceDialog" aria-label="Close">×</button><span class="eyebrow">REFERENCE SHELF</span><h2 id="referenceTitle"></h2><label for="referenceAssignment">Attach to coursework</label><select id="referenceAssignment"></select><div class="dialog-actions"><button id="openPdf" class="quiet">Open PDF ↗</button><button id="summarizePdf" class="primary">Read with Gemini ✧</button></div><p class="subtle">Reading sends this PDF to Gemini for a short reference summary. Coursework deadlines remain unchanged.</p><p id="referenceStatus" role="status"></p><div id="referenceSummary" class="summary"></div><button id="deleteReference" class="text-button danger">Remove reference</button></dialog>
+  <dialog id="dateDialog"><form id="dateForm"><button type="button" class="close" data-close="dateDialog" aria-label="Close">×</button><span class="eyebrow">ONE LESS THING TO REMEMBER</span><h2>Confirm the deadline.</h2><p id="dateTaskTitle"></p><label for="taskDate">Date</label><input id="taskDate" type="date"><label for="taskTime">Time (optional, your local timezone)</label><input id="taskTime" type="time"><p class="subtle">Your correction is kept when you import this assignment again. Clear the date to return to the source deadline.</p><button class="primary">Save deadline</button></form></dialog>
+  <div id="toast" role="status" hidden></div>
+  <script src="parser.js?v=20260929-public"></script><script type="module" src="app.js?v=20260929-public"></script>
+</body></html>

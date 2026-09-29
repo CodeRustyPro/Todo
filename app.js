@@ -1,685 +1,243 @@
-/* ============================================================
-   Semester — a calm todo for college.
-   Pure client-side. Data lives in IndexedDB (works on GitHub Pages,
-   handles file blobs, and never leaves the browser).
-   ============================================================ */
-
-/* ---------- Tiny IndexedDB wrapper ---------- */
-const DB = (() => {
-  let dbp;
-  function open() {
-    if (dbp) return dbp;
-    dbp = new Promise((res, rej) => {
-      const r = indexedDB.open('semester', 1);
-      r.onupgradeneeded = () => {
-        const db = r.result;
-        if (!db.objectStoreNames.contains('tasks')) db.createObjectStore('tasks', { keyPath: 'id' });
-        if (!db.objectStoreNames.contains('files')) db.createObjectStore('files', { keyPath: 'id' });
-        if (!db.objectStoreNames.contains('meta'))  db.createObjectStore('meta',  { keyPath: 'key' });
-      };
-      r.onsuccess = () => res(r.result);
-      r.onerror = () => rej(r.error);
-    });
-    return dbp;
-  }
-  async function tx(store, mode, fn) {
-    const db = await open();
-    return new Promise((res, rej) => {
-      const t = db.transaction(store, mode);
-      const s = t.objectStore(store);
-      const out = fn(s);
-      t.oncomplete = () => res(out && out.result !== undefined ? out.result : out);
-      t.onerror = () => rej(t.error);
-    });
-  }
-  const all    = (store)      => tx(store, 'readonly',  s => s.getAll());
-  const get    = (store, id)  => tx(store, 'readonly',  s => s.get(id));
-  const put    = (store, val) => tx(store, 'readwrite', s => s.put(val));
-  const del    = (store, id)  => tx(store, 'readwrite', s => s.delete(id));
-  return { all, get, put, del };
-})();
-
-/* ---------- State ---------- */
-let tasks = [];
-let courses = [];
-let view = { filter: 'all', course: null, search: '', sort: 'due' };
-const $  = (s, r = document) => r.querySelector(s);
-const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-
-const COURSE_COLORS = ['#b5654a','#7c8c6d','#c98a2b','#5b7c99','#9a6b9c','#4f9d8b','#c05b73','#7a7a52'];
-
-/* ---------- Boot ---------- */
-init();
-async function init() {
-  const t = await DB.get('meta', 'theme');
-  if (t && t.value === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
-  courses = (await DB.get('meta', 'courses'))?.value || [];
-  tasks = (await DB.all('tasks')) || [];
-  paintGreeting();
-  renderCourses();
-  render();
-  wire();
-}
-
-/* ---------- Persistence helpers ---------- */
-const saveTask = (t) => DB.put('tasks', t);
-const saveCourses = () => DB.put('meta', { key: 'courses', value: courses });
-
-/* ============================================================
-   Natural-language quick add:  "Essay #ENGL101 !high tomorrow 5pm"
-   ============================================================ */
-function parseQuick(raw) {
-  let text = raw.trim();
-  const res = { title: '', course: '', priority: 0, due: null };
-
-  // #course
-  const cm = text.match(/#([\w-]+)/);
-  if (cm) { res.course = cm[1]; text = text.replace(cm[0], ' '); }
-
-  // !priority  (!high !med !low  or !1 !2 !3)
-  const pm = text.match(/!(\bhigh\b|\bmed\b|\bmedium\b|\blow\b|[1-3])/i);
-  if (pm) {
-    const v = pm[1].toLowerCase();
-    res.priority = ({ high: 3, med: 2, medium: 2, low: 1, '1': 1, '2': 2, '3': 3 })[v] || 0;
-    text = text.replace(pm[0], ' ');
-  }
-
-  // date/time
-  const due = parseDate(text);
-  if (due) { res.due = due.iso; text = due.rest; }
-
-  res.title = text.replace(/\s+/g, ' ').trim();
-  return res;
-}
-
-function parseDate(text) {
-  const now = new Date();
-  let d = null, matched = '';
-  const lower = ' ' + text.toLowerCase() + ' ';
-
-  const set = (base) => { d = base; };
-  if (/\btoday\b/.test(lower))        { set(new Date(now));                              matched = 'today'; }
-  else if (/\btomorrow\b|\btmr\b/.test(lower)) { const x = new Date(now); x.setDate(x.getDate()+1); set(x); matched = /tmr/.test(lower) ? 'tmr' : 'tomorrow'; }
-  else {
-    const days = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
-    for (let i = 0; i < 7; i++) {
-      const nm = days[i], ab = nm.slice(0,3);
-      const re = new RegExp('\\b(' + nm + '|' + ab + ')\\b');
-      if (re.test(lower)) {
-        const x = new Date(now); const diff = (i - x.getDay() + 7) % 7 || 7;
-        x.setDate(x.getDate() + diff); set(x); matched = RegExp.$1; break;
-      }
-    }
-  }
-
-  // explicit time like "5pm", "5:30pm", "17:00"
-  let time = null;
-  const tm = lower.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/) || lower.match(/\b(\d{1,2}):(\d{2})\b/);
-  if (tm) {
-    let h = +tm[1]; const min = tm[2] ? +tm[2] : 0; const ap = tm[3];
-    if (ap === 'pm' && h < 12) h += 12;
-    if (ap === 'am' && h === 12) h = 0;
-    time = { h, min, raw: tm[0].trim() };
-  }
-
-  if (!d && !time) return null;
-  if (!d) d = new Date(now);
-  if (time) d.setHours(time.h, time.min, 0, 0);
-  else d.setHours(23, 59, 0, 0); // default end of day
-
-  // strip the matched words from title
-  let rest = text;
-  if (matched) rest = rest.replace(new RegExp('\\b' + matched + '\\b', 'i'), ' ');
-  if (time) rest = rest.replace(new RegExp(time.raw.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'), 'i'), ' ');
-
-  return { iso: toLocalISO(d), rest };
-}
-
-/* ---------- Date utils ---------- */
-function toLocalISO(d) { // for datetime-local value
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-function dueMeta(iso) {
-  if (!iso) return null;
-  const d = new Date(iso), now = new Date();
-  const startToday = new Date(now); startToday.setHours(0,0,0,0);
-  const dayDiff = Math.round((new Date(d).setHours(0,0,0,0) - startToday) / 86400000);
-  const over = d < now;
-  const hasTime = !(d.getHours() === 23 && d.getMinutes() === 59);
-  const t = hasTime ? ' ' + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
-  let label;
-  if (dayDiff === 0) label = 'Today' + t;
-  else if (dayDiff === 1) label = 'Tomorrow' + t;
-  else if (dayDiff === -1) label = 'Yesterday' + t;
-  else if (dayDiff > 1 && dayDiff < 7) label = d.toLocaleDateString([], { weekday: 'long' }) + t;
-  else label = d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + t;
-  const soon = !over && dayDiff <= 1;
-  return { label, over, soon, dayDiff, hasTime };
-}
-
-/* ============================================================
-   Rendering
-   ============================================================ */
-function paintGreeting() {
-  const h = new Date().getHours();
-  const g = h < 5 ? 'Still up?' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : h < 22 ? 'Good evening' : 'Winding down';
-  $('#greeting').textContent = g;
-  $('#dateline').textContent = new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
-}
-
-function counts() {
-  const now = new Date();
-  const isToday = (t) => t.due && new Date(t.due).toDateString() === now.toDateString();
-  const c = { all: 0, today: 0, upcoming: 0, overdue: 0, done: 0 };
-  for (const t of tasks) {
-    if (t.done) { c.done++; continue; }
-    c.all++;
-    if (isToday(t)) c.today++;
-    if (t.due && new Date(t.due) > now && !isToday(t)) c.upcoming++;
-    if (t.due && new Date(t.due) < now) c.overdue++;
-  }
-  return c;
-}
-
-function renderCourses() {
-  const list = $('#courseList');
-  list.innerHTML = '';
-  courses.forEach(c => {
-    const n = tasks.filter(t => !t.done && t.course === c.name).length;
-    const b = document.createElement('button');
-    b.className = 'course' + (view.course === c.name ? ' active' : '');
-    b.innerHTML = `<span class="dot" style="background:${c.color}"></span> ${escapeHtml(c.name)} <span class="count">${n || ''}</span>`;
-    b.onclick = () => { view.course = view.course === c.name ? null : c.name; view.filter = 'all'; syncFilterUI(); render(); renderCourses(); };
-    list.appendChild(b);
+import { parseImport, mergeTasks, normalizeTask, dueDate, dueLabel, courseworkSections } from './core.mjs?v=20260929-public';
+const $ = s => document.querySelector(s);
+const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
+let state = { tasks: [], note: '', entries: [], imports: {} }, references = [], pending = [], currentReference, dateTask;
+let connection, saveChain = Promise.resolve(), saveTimer, toastTimer, pendingNote = null;
+const dbReady = new Promise((resolve, reject) => {
+  const req = indexedDB.open('semester', 4);
+  req.onupgradeneeded = () => { for (const name of ['notes', 'workspace', 'references', 'tasks', 'files']) if (!req.result.objectStoreNames.contains(name)) req.result.createObjectStore(name, { keyPath: 'id' }); if (!req.result.objectStoreNames.contains('meta')) req.result.createObjectStore('meta', { keyPath: 'key' }); };
+  req.onsuccess = () => { connection = req.result; connection.onversionchange = () => connection.close(); resolve(); };
+  req.onerror = () => reject(req.error);
+  req.onblocked = () => toast('Close other todo tabs, then reload to finish updating storage.');
+});
+async function db(store, method, value) {
+  await dbReady;
+  return new Promise((resolve, reject) => {
+    const tx = connection.transaction(store, method === 'get' || method === 'getAll' ? 'readonly' : 'readwrite');
+    const req = tx.objectStore(store)[method](value);
+    tx.oncomplete = () => resolve(req.result);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Storage transaction aborted.'));
   });
-  // course options in quick-add
-  const sel = $('#qaCourse');
-  sel.innerHTML = '<option value="">—</option>' + courses.map(c => `<option>${escapeHtml(c.name)}</option>`).join('');
 }
-
-function courseColor(name) { return courses.find(c => c.name === name)?.color || 'var(--ink-faint)'; }
-
-function visibleTasks() {
-  const now = new Date();
-  const isToday = (t) => t.due && new Date(t.due).toDateString() === now.toDateString();
-  let out = tasks.filter(t => {
-    if (view.course && t.course !== view.course) return false;
-    if (view.search) {
-      const hay = (t.title + ' ' + (t.notes||'') + ' ' + (t.course||'')).toLowerCase();
-      if (!hay.includes(view.search.toLowerCase())) return false;
+function toast(message) { $('#toast').textContent = message; $('#toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#toast').hidden = true, 6500); }
+function save() {
+  clearTimeout(saveTimer);
+  $('#saveStatus').textContent = 'Saving…';
+  const snapshot = structuredClone(state);
+  saveChain = saveChain.catch(() => {}).then(() => db('workspace', 'put', { id: 'main', ...snapshot }));
+  saveChain.then(() => $('#saveStatus').textContent = 'Saved here', () => { $('#saveStatus').textContent = 'Could not save'; toast('Storage is unavailable. Export your coursework from Settings to keep a copy.'); });
+  return saveChain;
+}
+let mode = 'task', thoughtQueue = Promise.resolve(), companionConnected = false;
+const placeholders = ["What's on your mind?", 'Leave a little here.', 'One thought at a time.', 'What would you like to make room for?', 'Start anywhere.'];
+const inspirations = [
+  { text: 'You only need enough clarity for the next small step.', label: 'a small reminder' },
+  { text: 'Some days, beginning is the whole achievement.', label: 'a small reminder' },
+  { text: 'Make something imperfect. Give yourself something to work with.', label: 'a small reminder' },
+  { text: 'Curiosity counts as a direction.', label: 'a small reminder' },
+  { text: 'A little progress still changes where you are.', label: 'a small reminder' },
+  { text: 'Sunlight takes about eight minutes to reach Earth. Even light takes its time.', label: 'a little perspective · NASA', url: 'https://science.nasa.gov/sun/facts/' },
+  { text: 'The Sun holds about 99.8% of the mass in our solar system.', label: 'a little wonder · NASA', url: 'https://science.nasa.gov/sun/facts/' },
+];
+let lastInspiration = -1;
+function choosePlaceholder() {
+  const choices = placeholders.filter(p => p !== $('#note').placeholder);
+  $('#note').placeholder = choices[Math.floor(Math.random() * choices.length)];
+}
+choosePlaceholder();
+function resizeNote() { $('#note').style.height = 'auto'; $('#note').style.height = Math.max(57, $('#note').scrollHeight) + 'px'; }
+function nextInspiration() {
+  const choices = inspirations.map((_, i) => i).filter(i => i !== lastInspiration);
+  lastInspiration = choices[Math.floor(Math.random() * choices.length)];
+  const one = inspirations[lastInspiration]; $('#inspirationText').textContent = one.text;
+  $('#inspirationSource').replaceChildren();
+  if (one.url) { const a = el('a', '', one.label); a.href = one.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; $('#inspirationSource').append(a); }
+  else $('#inspirationSource').textContent = one.label;
+}
+function switchMode() {
+  mode = mode === 'task' ? 'inspire' : 'task';
+  $('#note').hidden = mode !== 'task'; $('#inspiration').hidden = mode === 'task';
+  $('#modeButton').replaceChildren(document.createTextNode(mode === 'task' ? 'task ' : 'inspire '), el('span', '', '⇤'));
+  $('#submitThought').setAttribute('aria-label', mode === 'task' ? 'Turn this thought into tasks' : 'Another small inspiration');
+  $('#keyboardHint').textContent = mode === 'task' ? 'enter to make room · shift enter for a new line' : 'enter for another · shift tab to write';
+  if (mode === 'inspire') { nextInspiration(); $('#inspiration').focus(); } else { resizeNote(); $('#note').focus(); }
+}
+$('#modeButton').onclick = switchMode;
+$('#composer').addEventListener('keydown', event => {
+  if (event.isComposing || event.keyCode === 229 || event.repeat) return;
+  if (event.key === 'Tab' && event.shiftKey && !event.ctrlKey && !event.metaKey) { event.preventDefault(); switchMode(); }
+  else if (event.key === 'Enter' && event.target === $('#inspiration')) { event.preventDefault(); nextInspiration(); }
+  else if (event.key === 'Enter' && event.target === $('#note') && !event.shiftKey) { event.preventDefault(); submitThought(); }
+});
+$('#submitThought').onclick = () => mode === 'task' ? submitThought() : nextInspiration();
+$('#note').oninput = () => { state.note = $('#note').value; resizeNote(); $('#saveStatus').textContent = 'Saving…'; clearTimeout(saveTimer); saveTimer = setTimeout(save, 250); };
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && saveTimer) save();
+  if (!document.hidden) { render(); window.postMessage({ type: 'todo-companion-ready' }, location.origin); }
+});
+function renderHistory() {
+  $('#writingHistory').replaceChildren();
+  for (const entry of state.entries) {
+    const row = el('div', `entry ${entry.status}`); row.append(el('p', 'entry-text', entry.text));
+    if (entry.status !== 'done') {
+      const status = el('div', 'entry-status', entry.status === 'failed' ? entry.error || 'Could not organize this thought.' : entry.status === 'processing' ? 'Making a little sense of it…' : 'Waiting its turn…');
+      if (entry.status === 'failed') { const retry = el('button', '', 'Try again'); retry.onclick = () => enqueueThought(entry); status.append(retry); }
+      row.append(status);
     }
-    switch (view.filter) {
-      case 'done':     return t.done;
-      case 'today':    return !t.done && isToday(t);
-      case 'upcoming': return !t.done && t.due && new Date(t.due) > now && !isToday(t);
-      case 'overdue':  return !t.done && t.due && new Date(t.due) < now;
-      default:         return !t.done;
-    }
+    $('#writingHistory').append(row);
+  }
+}
+function submitThought() {
+  const text = $('#note').value.trim(); if (!text || $('#note').disabled) return;
+  if (text.length > 4000) { $('#aiStatus').textContent = 'That thought is a little long. Send up to 4,000 characters at a time.'; return; }
+  if (!readSetting('todo-api-url')) {
+    $('#aiStatus').textContent = 'Your words are saved. Add the AI backend in ··· Settings when you’re ready.'; return;
+  }
+  const entry = { id: crypto.randomUUID(), text, status: 'queued', created: Date.now() };
+  state.entries.push(entry); state.note = ''; $('#note').value = ''; $('#aiStatus').textContent = '';
+  choosePlaceholder(); resizeNote(); enqueueThought(entry); $('#note').focus();
+}
+function enqueueThought(entry) {
+  if (entry.status === 'processing') return;
+  entry.status = 'queued'; entry.error = ''; save(); renderHistory();
+  thoughtQueue = thoughtQueue.catch(() => {}).then(async () => {
+    entry.status = 'processing'; renderHistory(); save();
+    try {
+      const result = await askAI({ mode: 'note', text: entry.text, now: new Date(entry.created).toISOString(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+      if (!Array.isArray(result.tasks) || result.tasks.length > 100) throw new Error('The response was incomplete. Try again.');
+      const tasks = result.tasks.map((t, i) => normalizeTask({ ...t, id: `thought:${entry.id}:${i}`, source: 'Personal', url: '' }));
+      state.tasks = mergeTasks(state.tasks, tasks); entry.status = 'done';
+      if (!tasks.length) $('#aiStatus').textContent = 'Kept as a thought. Nothing here needed a checkbox.';
+    } catch (error) { entry.status = 'failed'; entry.error = error.message; }
+    renderHistory(); render(); await save().catch(() => {});
   });
-
-  const prio = t => t.priority || 0;
-  out.sort((a, b) => {
-    switch (view.sort) {
-      case 'priority': return prio(b) - prio(a) || dueSort(a, b);
-      case 'created':  return (b.created||0) - (a.created||0);
-      case 'alpha':    return a.title.localeCompare(b.title);
-      default:         return dueSort(a, b);
-    }
-  });
-  return out;
 }
-function dueSort(a, b) {
-  if (a.due && b.due) return new Date(a.due) - new Date(b.due);
-  if (a.due) return -1;
-  if (b.due) return 1;
-  return (b.created||0) - (a.created||0);
+function openDate(task) {
+  dateTask = task; $('#dateTaskTitle').textContent = task.title;
+  const d = dueDate(task.due); $('#taskDate').value = d ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}` : '';
+  $('#taskTime').value = task.due?.length > 10 ? `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}` : '';
+  $('#dateDialog').showModal();
 }
-
+function taskRow(task) {
+  const row = el('article', `task${task.done ? ' done' : ''}`);
+  const check = el('button', 'check', task.done ? '✓' : ''); check.setAttribute('aria-label', `${task.done ? 'Reopen' : 'Complete'} ${task.title}`); check.setAttribute('aria-pressed', String(task.done));
+  check.onclick = () => { task.done = !task.done; task.localDone = task.done; save(); render(); };
+  const copy = el('div', 'task-copy'), title = el('p', 'task-title');
+  if (task.url) { const a = el('a', '', task.title); a.href = task.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; title.append(a); } else title.textContent = task.title;
+  const meta = el('div', 'task-meta');
+  if (task.course || task.category) meta.append(el('span', '', task.course || task.category));
+  const date = dueLabel(task.due); const due = el('button', `deadline${date.late && !task.done ? ' late' : ''}`, task.due ? date.label : 'add a date'); due.setAttribute('aria-label', `Edit deadline for ${task.title}`); due.onclick = () => openDate(task); meta.append(due);
+  references.filter(r => r.taskKey === `${task.source}:${task.id}`).forEach(r => { const button = el('button', '', 'PDF'); button.onclick = () => openReference(r.id); meta.append(button); });
+  copy.append(title, meta);
+  if (task.source !== 'Personal' && task.dueText) { const detail = el('details'); detail.append(el('summary', '', task.due ? 'Source details' : 'Check deadline'), el('p', '', task.dueText)); copy.append(detail); }
+  row.append(check, copy);
+  if (task.source === 'Personal') { const remove = el('button', 'task-remove', '×'); remove.setAttribute('aria-label', `Remove ${task.title}`); remove.onclick = () => { state.tasks = state.tasks.filter(t => t !== task); render(); save(); }; row.append(remove); }
+  return row;
+}
 function render() {
-  const c = counts();
-  Object.entries(c).forEach(([k, v]) => { const el = $(`[data-count="${k}"]`); if (el) el.textContent = v; });
-  const doneCount = tasks.filter(t => t.done).length;
-  const pct = tasks.length ? Math.round(doneCount / tasks.length * 100) : 0;
-  $('#progressFill').style.width = pct + '%';
-  $('#progressLabel').textContent = pct + '%';
-
-  const list = $('#list');
-  const items = visibleTasks();
-  list.innerHTML = '';
-
-  if (!items.length) {
-    $('#empty').hidden = false;
-    $('#emptyText').textContent = view.search ? 'No tasks match your search.'
-      : view.filter === 'done' ? 'No completed tasks yet — go get one.'
-      : view.filter === 'overdue' ? 'Nothing overdue. Nice.'
-      : 'Nothing here yet. What needs doing?';
-    return;
+  const personal = state.tasks.filter(t => t.source === 'Personal');
+  const open = personal.filter(t => !t.done), done = personal.filter(t => t.done);
+  $('#taskCount').textContent = open.length || ''; $('#doneCount').textContent = done.length; $('#completed').hidden = !done.length;
+  $('#assignments').replaceChildren(...open.map(taskRow)); $('#doneTasks').replaceChildren(...done.map(taskRow));
+  if (!open.length) $('#assignments').append(el('p', 'empty-tasks', 'The things to do will find their place here.'));
+  const coursework = state.tasks.filter(t => t.source !== 'Personal');
+  const sections = courseworkSections(coursework);
+  $('#courseworkCount').textContent = sections.pending.length || '';
+  const list = $('#courseworkItems'); list.replaceChildren();
+  if (sections.pending.length) {
+    list.append(el('h3', 'dock-group', 'Pending'));
+    list.append(...sections.pending.map(taskRow));
+  } else list.append(el('p', 'subtle', 'Nothing pending. A little room to breathe.'));
+  for (const [label, tasks] of [['Overdue', sections.overdue], ['Done', sections.done]]) {
+    if (!tasks.length) continue;
+    const fold = el('details', 'coursework-aside');
+    fold.append(el('summary', '', `${label} · ${tasks.length}`), ...tasks.map(taskRow));
+    list.append(fold);
   }
-  $('#empty').hidden = true;
-
-  for (const t of items) list.appendChild(taskEl(t));
+  renderReferences();
 }
-
-function taskEl(t) {
-  const el = document.createElement('div');
-  el.className = 'task' + (t.done ? ' done' : '');
-  el.dataset.id = t.id;
-
-  const dm = dueMeta(t.due);
-  const meta = [];
-  if (t.course) meta.push(`<span class="chip course"><span class="dot" style="background:${courseColor(t.course)}"></span>${escapeHtml(t.course)}</span>`);
-  if (dm) meta.push(`<span class="chip due ${dm.over ? 'over' : dm.soon ? 'soon' : ''}">◷ ${dm.label}</span>`);
-  if (t.priority) meta.push(`<span class="chip prio-${t.priority}">${'!'.repeat(t.priority)} ${['','Low','Medium','High'][t.priority]}</span>`);
-  const icons = [];
-  if (t.files?.length) icons.push(`📎 ${t.files.length}`);
-  if (t.links?.length) icons.push(`🔗 ${t.links.length}`);
-  if (icons.length) meta.push(`<span class="t-icons">${icons.join(' &nbsp; ')}</span>`);
-
-  el.innerHTML = `
-    <button class="check" title="Toggle done">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"><path d="M4 12l5 5L20 6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-    </button>
-    <div class="t-body">
-      <p class="t-title">${escapeHtml(t.title)}</p>
-      ${meta.length ? `<div class="t-meta">${meta.join('')}</div>` : ''}
-      ${t.notes ? `<div class="t-note-preview">${escapeHtml(t.notes)}</div>` : ''}
-    </div>
-    <div class="t-side">
-      <button class="t-open" title="Open">›</button>
-    </div>`;
-
-  el.querySelector('.check').onclick = (e) => { e.stopPropagation(); toggleDone(t); };
-  el.onclick = () => openDrawer(t.id);
-  return el;
-}
-
-function escapeHtml(s) { return String(s).replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m])); }
-
-/* ============================================================
-   Actions
-   ============================================================ */
-async function toggleDone(t) {
-  t.done = !t.done;
-  t.completedAt = t.done ? Date.now() : null;
-  await saveTask(t);
-  if (t.done) toast('Done ✓ Nice work.');
-  renderCourses(); render();
-}
-
-async function addTask(fields) {
-  const t = Object.assign({
-    id: uid(), title: '', notes: '', course: '', priority: 0, due: null,
-    files: [], links: [], done: false, created: Date.now()
-  }, fields);
-  if (!t.title) return;
-  // auto-create course if new
-  if (t.course && !courses.find(c => c.name === t.course)) {
-    courses.push({ name: t.course, color: COURSE_COLORS[courses.length % COURSE_COLORS.length] });
-    await saveCourses();
+function updateCompanionStatus(snapshot = {}) {
+  companionConnected = true; $('#installHelp').hidden = true; $('#refreshCoursework').disabled = Boolean(snapshot.syncing);
+  $('#companionStatus').textContent = snapshot.syncing ? 'Checking your coursework…' : 'Automatic sync is on. No collecting or importing needed.';
+  $('#sourceStatuses').replaceChildren();
+  for (const [source, fallback] of [['PrairieLearn','https://us.prairielearn.com/pl/'],['Canvas','https://canvas.illinois.edu/login']]) {
+    const info = snapshot.sources?.[source] || {};
+    const labels = { ok: 'Up to date', pending: 'Checking…', needs_login: 'Sign in needed', network_error: 'Could not connect', parse_error: 'Could not read this page', partial: 'Some courses could not be read' };
+    const row = el('div', 'source-status'); const detail = el('span', '', labels[info.state] || 'Waiting to sync');
+    if (info.lastSuccess) { detail.title = 'Last read: ' + new Date(info.lastSuccess).toLocaleString(); if (info.state !== 'ok' && info.state !== 'pending') detail.append(document.createTextNode(' · keeping the last saved copy')); }
+    if (info.state === 'needs_login' || info.state === 'parse_error') { const link = el('a', '', info.state === 'needs_login' ? 'Sign in ↗' : 'Open ↗'); link.href = fallback; link.target = '_blank'; link.rel = 'noopener noreferrer'; detail.append(link); }
+    row.append(el('strong', '', source), detail); $('#sourceStatuses').append(row);
   }
-  tasks.push(t);
-  await saveTask(t);
-  renderCourses(); render();
-  toast('Task added');
 }
-
-async function deleteTask(id) {
-  const t = tasks.find(x => x.id === id);
-  tasks = tasks.filter(x => x.id !== id);
-  if (t?.files) for (const f of t.files) await DB.del('files', f.id);
-  await DB.del('tasks', id);
-  renderCourses(); render();
-}
-
-/* ---------- File handling ---------- */
-async function storeFile(file) {
-  const id = uid();
-  await DB.put('files', { id, blob: file });
-  return { id, name: file.name, type: file.type, size: file.size };
-}
-async function fileURL(id) {
-  const rec = await DB.get('files', id);
-  return rec ? URL.createObjectURL(rec.blob) : null;
-}
-async function openFile(id) {
-  const url = await fileURL(id);
-  if (url) window.open(url, '_blank');
-}
-
-/* ============================================================
-   Quick-add wiring
-   ============================================================ */
-let pendingFiles = []; // attachments staged in quick-add
-
-function wire() {
-  // filters
-  $$('#filters .filter').forEach(b => b.onclick = () => {
-    view.filter = b.dataset.filter; view.course = null;
-    syncFilterUI(); renderCourses(); render();
-  });
-
-  // quick add
-  const form = $('#quickAdd');
-  const more = $('#qaMore');
-  more.onclick = () => { const d = $('#qaDetails'); d.hidden = !d.hidden; more.classList.toggle('open', !d.hidden); };
-
-  $('#qaFiles').onchange = async (e) => {
-    for (const f of e.target.files) pendingFiles.push(await storeFile(f));
-    e.target.value = '';
-    renderPendingAtt();
-  };
-
-  form.onsubmit = async (e) => {
-    e.preventDefault();
-    const raw = $('#qaTitle').value;
-    if (!raw.trim()) return;
-    const parsed = parseQuick(raw);
-    // merge with detail fields (details win if set)
-    const detailsOpen = !$('#qaDetails').hidden;
-    const link = $('#qaLink').value.trim();
-    const fields = {
-      title: parsed.title || raw.trim(),
-      course: $('#qaCourse').value || parsed.course,
-      priority: +$('#qaPriority').value || parsed.priority,
-      due: $('#qaDue').value || parsed.due,
-      notes: $('#qaNotes').value.trim(),
-      links: link ? [link] : [],
-      files: pendingFiles.slice()
-    };
-    await addTask(fields);
-    // reset
-    form.reset(); pendingFiles = []; renderPendingAtt();
-    $('#qaDetails').hidden = true; more.classList.remove('open');
-    $('#qaTitle').focus();
-  };
-
-  // search + sort
-  $('#search').oninput = (e) => { view.search = e.target.value; render(); };
-  $('#sort').onchange = (e) => { view.sort = e.target.value; render(); };
-
-  // courses
-  $('#manageCourses').onclick = addCoursePrompt;
-
-  // theme
-  $('#themeBtn').onclick = toggleTheme;
-
-  // export / import
-  $('#exportBtn').onclick = exportData;
-  $('#importBtn').onclick = () => $('#importFile').click();
-  $('#importFile').onchange = importData;
-
-  // drawer close
-  $('#scrim').onclick = closeDrawer;
-
-  // keyboard
-  document.addEventListener('keydown', (e) => {
-    if (e.key === '/' && document.activeElement.tagName !== 'INPUT' && document.activeElement.tagName !== 'TEXTAREA') {
-      e.preventDefault(); $('#search').focus();
-    }
-    if (e.key === 'Escape') { closeDrawer(); }
-    if ((e.key === 'n' || e.key === 'N') && document.activeElement === document.body) {
-      e.preventDefault(); $('#qaTitle').focus();
-    }
-  });
-}
-
-function renderPendingAtt() {
-  const wrap = $('#qaAttachments');
-  wrap.innerHTML = pendingFiles.map((f, i) =>
-    `<span class="att"><span class="att-name">📎 ${escapeHtml(f.name)}</span> <button type="button" class="att-x" data-i="${i}">×</button></span>`
-  ).join('');
-  $$('.att-x', wrap).forEach(b => b.onclick = async () => {
-    const f = pendingFiles[+b.dataset.i];
-    await DB.del('files', f.id);
-    pendingFiles.splice(+b.dataset.i, 1);
-    renderPendingAtt();
-  });
-}
-
-function syncFilterUI() {
-  $$('#filters .filter').forEach(b => b.classList.toggle('active', b.dataset.filter === view.filter && !view.course));
-}
-
-/* ============================================================
-   Courses
-   ============================================================ */
-async function addCoursePrompt() {
-  const name = prompt('Course name (e.g. ENGL 101):');
-  if (!name || !name.trim()) return;
-  const clean = name.trim();
-  if (courses.find(c => c.name === clean)) return toast('Course already exists');
-  courses.push({ name: clean, color: COURSE_COLORS[courses.length % COURSE_COLORS.length] });
-  await saveCourses();
-  renderCourses();
-}
-
-/* ============================================================
-   Detail drawer (view / edit)
-   ============================================================ */
-async function openDrawer(id) {
-  const t = tasks.find(x => x.id === id);
-  if (!t) return;
-  const drawer = $('#drawer');
-  const dm = dueMeta(t.due);
-
-  drawer.innerHTML = `
-    <div class="drawer-head">
-      <span style="color:var(--ink-faint);font-size:13px;font-weight:600">${t.done ? '✓ Completed' : 'Task'}</span>
-      <button class="d-close" title="Close (Esc)">×</button>
-    </div>
-    <textarea class="d-title-input" rows="1" id="dTitle">${escapeHtml(t.title)}</textarea>
-
-    <div class="d-grid" style="margin-top:18px">
-      <div>
-        <h3>Due</h3>
-        <input type="datetime-local" class="d-field" id="dDue" value="${t.due || ''}">
-      </div>
-      <div>
-        <h3>Priority</h3>
-        <select class="d-field" id="dPrio">
-          ${[0,1,2,3].map(p => `<option value="${p}" ${t.priority===p?'selected':''}>${['None','Low','Medium','High'][p]}</option>`).join('')}
-        </select>
-      </div>
-    </div>
-    <div style="margin-top:12px">
-      <h3>Course</h3>
-      <select class="d-field" id="dCourse">
-        <option value="">—</option>
-        ${courses.map(c => `<option ${t.course===c.name?'selected':''}>${escapeHtml(c.name)}</option>`).join('')}
-      </select>
-    </div>
-
-    <h3>Notes</h3>
-    <textarea class="d-field" id="dNotes" placeholder="Details, instructions, reminders…">${escapeHtml(t.notes||'')}</textarea>
-
-    <h3>Links</h3>
-    <div class="d-links-list" id="dLinks"></div>
-    <div class="d-add-row">
-      <input class="d-field" id="dLinkInput" type="url" placeholder="https://…">
-      <button id="dAddLink">Add</button>
-    </div>
-
-    <h3>Attachments</h3>
-    <div class="d-attach-list" id="dFiles"></div>
-    <label class="d-attach-btn">＋ Attach files<input type="file" id="dFileInput" multiple hidden></label>
-
-    <div class="d-foot">
-      <button class="d-del" id="dDel">Delete task</button>
-      <button class="qa-add" id="dDone" style="margin-left:auto">${t.done ? 'Mark active' : 'Mark done'}</button>
-    </div>`;
-
-  drawer.hidden = false; drawer.setAttribute('aria-hidden', 'false');
-  $('#scrim').hidden = false;
-
-  const ta = $('#dTitle'); autoGrow(ta); ta.addEventListener('input', () => autoGrow(ta));
-
-  // live-save on change
-  const save = async () => {
-    t.title = $('#dTitle').value.trim() || t.title;
-    t.due = $('#dDue').value || null;
-    t.priority = +$('#dPrio').value;
-    t.course = $('#dCourse').value;
-    t.notes = $('#dNotes').value;
-    if (t.course && !courses.find(c => c.name === t.course)) { /* existing only here */ }
-    await saveTask(t);
-    renderCourses(); render();
-  };
-  ['dTitle','dDue','dPrio','dCourse','dNotes'].forEach(id => {
-    $('#'+id).addEventListener('change', save);
-  });
-  $('#dTitle').addEventListener('blur', save);
-  $('#dNotes').addEventListener('blur', save);
-
-  // links
-  renderDrawerLinks(t);
-  $('#dAddLink').onclick = async () => {
-    let v = $('#dLinkInput').value.trim();
-    if (!v) return;
-    if (!/^https?:\/\//i.test(v)) v = 'https://' + v;
-    t.links = t.links || []; t.links.push(v);
-    $('#dLinkInput').value = '';
-    await saveTask(t); renderDrawerLinks(t); render();
-  };
-  $('#dLinkInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('#dAddLink').click(); } });
-
-  // files
-  renderDrawerFiles(t);
-  $('#dFileInput').onchange = async (e) => {
-    t.files = t.files || [];
-    for (const f of e.target.files) t.files.push(await storeFile(f));
-    e.target.value = '';
-    await saveTask(t); renderDrawerFiles(t); render();
-    toast('File attached');
-  };
-
-  $('#dDone').onclick = async () => { await toggleDone(t); closeDrawer(); };
-  $('#dDel').onclick = async () => {
-    if (confirm('Delete this task? This cannot be undone.')) { await deleteTask(t.id); closeDrawer(); }
-  };
-  $('.d-close', drawer).onclick = closeDrawer;
-}
-
-function renderDrawerLinks(t) {
-  const wrap = $('#dLinks'); if (!wrap) return;
-  wrap.innerHTML = (t.links||[]).map((l, i) =>
-    `<div class="d-link"><span>🔗</span><a href="${escapeHtml(l)}" target="_blank" rel="noopener">${escapeHtml(l)}</a><button class="att-x" data-i="${i}" title="Remove">×</button></div>`
-  ).join('') || '<span style="color:var(--ink-faint);font-size:13px">No links yet.</span>';
-  $$('.att-x', wrap).forEach(b => b.onclick = async () => {
-    t.links.splice(+b.dataset.i, 1); await saveTask(t); renderDrawerLinks(t); render();
-  });
-}
-
-function renderDrawerFiles(t) {
-  const wrap = $('#dFiles'); if (!wrap) return;
-  const files = t.files || [];
-  if (!files.length) { wrap.innerHTML = '<span style="color:var(--ink-faint);font-size:13px">No files attached.</span>'; return; }
-  wrap.innerHTML = files.map((f, i) =>
-    `<div class="att" style="max-width:none;justify-content:space-between">
-       <span class="att-name" data-open="${i}" style="cursor:pointer">📎 ${escapeHtml(f.name)} <span style="color:var(--ink-faint)">· ${fmtSize(f.size)}</span></span>
-       <span><button class="att-x" data-dl="${i}" title="Download" style="color:var(--accent-2)">⤓</button>
-       <button class="att-x" data-rm="${i}" title="Remove">×</button></span>
-     </div>`
-  ).join('');
-  $$('[data-open]', wrap).forEach(b => b.onclick = () => openFile(files[+b.dataset.open].id));
-  $$('[data-dl]', wrap).forEach(b => b.onclick = async () => {
-    const url = await fileURL(files[+b.dataset.dl].id);
-    const a = document.createElement('a'); a.href = url; a.download = files[+b.dataset.dl].name; a.click();
-  });
-  $$('[data-rm]', wrap).forEach(b => b.onclick = async () => {
-    const f = files[+b.dataset.rm];
-    await DB.del('files', f.id);
-    t.files.splice(+b.dataset.rm, 1);
-    await saveTask(t); renderDrawerFiles(t); render();
-  });
-}
-
-function fmtSize(n) {
-  if (!n) return '';
-  if (n < 1024) return n + ' B';
-  if (n < 1048576) return (n/1024).toFixed(0) + ' KB';
-  return (n/1048576).toFixed(1) + ' MB';
-}
-
-function autoGrow(el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; }
-
-function closeDrawer() {
-  const d = $('#drawer');
-  d.hidden = true; d.setAttribute('aria-hidden', 'true');
-  $('#scrim').hidden = true;
-}
-
-/* ============================================================
-   Theme
-   ============================================================ */
-async function toggleTheme() {
-  const dark = document.documentElement.getAttribute('data-theme') === 'dark';
-  document.documentElement.setAttribute('data-theme', dark ? 'light' : 'dark');
-  await DB.put('meta', { key: 'theme', value: dark ? 'light' : 'dark' });
-}
-
-/* ============================================================
-   Backup: export / import (includes files as base64)
-   ============================================================ */
-async function exportData() {
-  toast('Preparing backup…');
-  const fileRecs = {};
-  for (const t of tasks) {
-    for (const f of (t.files || [])) {
-      const rec = await DB.get('files', f.id);
-      if (rec) fileRecs[f.id] = await blobToDataURL(rec.blob);
-    }
-  }
-  const data = { version: 1, exported: new Date().toISOString(), tasks, courses, files: fileRecs };
-  const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `semester-backup-${new Date().toISOString().slice(0,10)}.json`;
-  a.click();
-  toast('Backup downloaded ✓');
-}
-
-async function importData(e) {
-  const file = e.target.files[0]; if (!file) return;
-  e.target.value = '';
-  if (!confirm('Import will merge tasks from this backup into your current list. Continue?')) return;
+window.addEventListener('message', async event => {
+  if (event.source !== window || event.origin !== location.origin || event.data?.type !== 'todo-companion-state') return;
+  await ready;
   try {
-    const data = JSON.parse(await file.text());
-    // restore files
-    for (const [id, dataUrl] of Object.entries(data.files || {})) {
-      const blob = await dataURLToBlob(dataUrl);
-      await DB.put('files', { id, blob });
-    }
-    // merge courses
-    for (const c of (data.courses || [])) if (!courses.find(x => x.name === c.name)) courses.push(c);
-    await saveCourses();
-    // merge tasks (new ids avoided if already present)
-    const existing = new Set(tasks.map(t => t.id));
-    for (const t of (data.tasks || [])) {
-      if (existing.has(t.id)) t.id = uid();
-      tasks.push(t); await saveTask(t);
-    }
-    renderCourses(); render();
-    toast(`Imported ${data.tasks?.length || 0} tasks ✓`);
-  } catch (err) {
-    toast('Could not read that backup file');
-    console.error(err);
-  }
+    const snapshot = event.data.snapshot; const tasks = parseImport(snapshot);
+    if (tasks.some(t => t.source === 'Personal')) throw new Error('Unexpected personal items in coursework sync.');
+    // Sync never touches the freewrite draft, local completion choices or corrected dates.
+    state.tasks = mergeTasks(state.tasks, tasks);
+    updateCompanionStatus(snapshot); render(); save();
+  } catch { $('#companionStatus').textContent = 'Could not read this sync. Your saved coursework is still here.'; }
+});
+$('#refreshCoursework').onclick = () => { if (!companionConnected) { $('#installHelp').open = true; return; } window.postMessage({ type: 'todo-companion-refresh' }, location.origin); };
+setTimeout(() => { if (!companionConnected) $('#companionStatus').textContent = 'Install the companion once to let coursework arrive on its own.'; }, 1800);
+// JSON remains a backup/restore option in Settings, never a requirement for coursework sync.
+$('#restoreData').onclick = () => $('#importFile').click();
+$('#importFile').onchange = async event => {
+  try { const file = event.target.files[0]; if (!file) return; if (file.size > 3e6) throw new Error('Use a backup smaller than 3 MB.');
+    const data = JSON.parse(await file.text()); pending = parseImport(data); pendingNote = typeof data.note === 'string' ? data.note.slice(0,50000) : null;
+    $('#reviewTitle').textContent = 'Restore your backup'; $('#reviewInfo').textContent = 'Choose the tasks to restore. Saved writing is added to your current draft.'; $('#reviewItems').replaceChildren();
+    pending.forEach((t,i) => { const label = el('label','review-row'); const box = el('input'); box.type = 'checkbox'; box.checked = true; box.dataset.index = i; label.append(box,el('span','',t.title)); $('#reviewItems').append(label); });
+    $('#settingsDialog').close(); $('#reviewDialog').showModal();
+  } catch(e) { toast(e.message); } finally { event.target.value = ''; }
+};
+$('#confirmImport').onclick = () => { state.tasks = mergeTasks(state.tasks, $$('#reviewItems input:checked').map(n => pending[Number(n.dataset.index)])); if (pendingNote !== null) { state.note = [state.note,pendingNote].filter(Boolean).join('\n\n'); $('#note').value = state.note; resizeNote(); } save(); render(); $('#reviewDialog').close(); };
+function $$(selector) { return [...document.querySelectorAll(selector)]; }
+$$('[data-close]').forEach(button => button.onclick = () => $('#' + button.dataset.close).close());
+function readSetting(key, session = false) { try { return (session ? sessionStorage : localStorage).getItem(key) || (key === 'todo-api-url' ? 'https://todo-gemini-jade.vercel.app' : ''); } catch { return ''; } }
+$('#settingsButton').onclick = () => { $('#apiUrl').value = readSetting('todo-api-url'); $('#settingsDialog').showModal(); };
+$('#settingsForm').onsubmit = event => { event.preventDefault(); try { const value = $('#apiUrl').value.trim(); if (value) { const url = new URL(value); if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname))) throw new Error('Use an HTTPS backend URL.'); if (url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new Error('Enter only the backend origin, without a path.'); } localStorage.setItem('todo-api-url', value.replace(/\/$/, '')); $('#settingsDialog').close(); toast('Settings saved.'); } catch (e) { toast(e.message); } };
+let aiRetryAt = 0;
+async function askAI(body) {
+  const base = readSetting('todo-api-url');
+  if (!base) throw new Error('AI is unavailable. Your work is saved here.');
+  if (Date.now() < aiRetryAt) throw new Error('AI needs a short break. Try again in a minute; your words are saved.');
+  const response = await fetch(base + '/api/organize', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(60000) });
+  if (response.status === 429) { aiRetryAt = Date.now() + 60000; throw new Error('AI is temporarily at capacity. Your words are saved; try again in a minute.'); }
+  const data = await response.json().catch(() => ({})); if (!response.ok) throw new Error(data.error || `AI is unavailable (${response.status}). Try again shortly.`); return data;
 }
-
-const blobToDataURL = (blob) => new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(blob); });
-async function dataURLToBlob(url) { return (await fetch(url)).blob(); }
-
-/* ============================================================
-   Toast
-   ============================================================ */
-let toastTimer;
-function toast(msg, actionLabel, action) {
-  const el = $('#toast');
-  el.innerHTML = escapeHtml(msg) + (actionLabel ? ` <button>${escapeHtml(actionLabel)}</button>` : '');
-  el.hidden = false;
-  if (action) el.querySelector('button').onclick = () => { action(); el.hidden = true; };
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, 3200);
-}
+function download(value, name) { const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' })); const a = el('a'); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
+$('#exportData').onclick = () => { download({ format: 'todo-coursework-v1', tasks: state.tasks, note: [...state.entries.map(e => e.text), state.note].filter(Boolean).join('\n\n') }, 'todo-coursework.json'); toast('Coursework and notes exported. PDF files stay on this device.'); };
+$('#addReference').onclick = () => $('#pdfFile').click();
+$('#pdfFile').onchange = async event => {
+  try { const file = event.target.files[0]; if (!file) return; if (file.size > 2 * 1024 * 1024) throw new Error('Choose a PDF smaller than 2 MB.'); if (!(await file.slice(0, 5).text()).startsWith('%PDF-')) throw new Error('Please choose a valid PDF.');
+    const reference = { id: crypto.randomUUID(), name: file.name, blob: file, taskKey: '', summary: '', created: Date.now() }; await db('references', 'put', reference); references.push(reference); render(); openReference(reference.id);
+  } catch (e) { toast(e.message); } finally { event.target.value = ''; }
+};
+function renderReferences() { $('#references').replaceChildren(); if (!references.length) $('#references').append(el('p', 'subtle', 'A place for homework PDFs.')); references.forEach(r => { const button = el('button', 'reference'); const title = el('span', 'reference-name', r.name); title.append(el('small', '', r.taskKey ? 'Attached to coursework' : 'Saved on this device')); button.append(el('span', 'pdf-badge', 'PDF'), title, el('span', '', '↗')); button.onclick = () => openReference(r.id); $('#references').append(button); }); }
+function openReference(id) { currentReference = references.find(r => r.id === id); const r = currentReference; $('#referenceTitle').textContent = r.name; $('#referenceSummary').textContent = r.summary; $('#referenceStatus').textContent = ''; $('#referenceAssignment').replaceChildren(new Option('Keep on my reference shelf', '')); state.tasks.forEach(t => $('#referenceAssignment').add(new Option(`${t.course ? t.course + ' · ' : ''}${t.title}`, `${t.source}:${t.id}`))); $('#referenceAssignment').value = r.taskKey; $('#referenceDialog').showModal(); }
+$('#referenceAssignment').onchange = async () => { const r = currentReference; r.taskKey = $('#referenceAssignment').value; try { await db('references', 'put', r); render(); } catch { toast('Could not save the attachment.'); } };
+$('#openPdf').onclick = () => { const url = URL.createObjectURL(currentReference.blob); window.open(url, '_blank', 'noopener'); setTimeout(() => URL.revokeObjectURL(url), 60000); };
+$('#deleteReference').onclick = async () => { try { await db('references', 'delete', currentReference.id); references = references.filter(r => r.id !== currentReference.id); $('#referenceDialog').close(); render(); } catch { toast('Could not remove this reference.'); } };
+$('#summarizePdf').onclick = async () => {
+  const r = currentReference; $('#summarizePdf').disabled = true; $('#referenceStatus').textContent = 'Reading your reference…';
+  try { const pdf = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]); reader.onerror = reject; reader.readAsDataURL(r.blob); }); const result = await askAI({ mode: 'pdf', pdf }); if (typeof result.summary !== 'string') throw new Error('No summary returned. Try again.'); if (!references.some(item => item.id === r.id)) return; r.summary = result.summary; await db('references', 'put', r); if (currentReference.id === r.id) { $('#referenceSummary').textContent = r.summary; $('#referenceStatus').textContent = 'A reference summary — check the PDF for exact requirements.'; } }
+  catch (e) { if (currentReference.id === r.id) $('#referenceStatus').textContent = e.message; } finally { $('#summarizePdf').disabled = false; }
+};
+$('#dateForm').onsubmit = event => { event.preventDefault(); const date = $('#taskDate').value, time = $('#taskTime').value;
+  const value = date ? (time ? new Date(`${date}T${time}`).toISOString() : date) : null;
+  if (dateTask.sourceDue === undefined) dateTask.sourceDue = dateTask.due;
+  dateTask.localDue = value; dateTask.due = value || dateTask.sourceDue || null;
+  save(); render(); $('#dateDialog').close();
+};
+const ready = (async () => {
+  try { const saved = await db('workspace', 'get', 'main'); if (saved) state = { ...state, ...saved }; else { const old = await db('notes', 'get', 'main'); if (old?.lines) { state.note = old.lines.map(l => l.text).join('\n'); state.tasks = old.lines.filter(l => l.text.trim() && l.manualKind !== 'note' && (l.manualKind === 'task' || l.ai?.task || NoteParser.interpret(l.text).task)).map(l => normalizeTask({ id: `legacy:${l.id}`, title: l.text, source: 'Personal', due: l.ai?.due || NoteParser.interpret(l.text).due, course: l.ai?.course || NoteParser.interpret(l.text).course, done: l.done })); await save(); } } references = await db('references', 'getAll'); }
+  catch { toast('Storage is unavailable. Changes may not survive a reload.'); }
+  if (!Array.isArray(state.entries)) state.entries = [];
+  state.entries.forEach(entry => { if (entry.status === 'processing' || entry.status === 'queued') { entry.status = 'failed'; entry.error = 'Interrupted before finishing. Try again.'; } });
+  $('#note').value = state.note; $('#note').disabled = false; renderHistory(); resizeNote(); render();
+  window.postMessage({ type: 'todo-companion-ready' }, location.origin);
+  $('#note').focus({ preventScroll: true });
+})();

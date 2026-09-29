@@ -1,0 +1,9 @@
+.git
+.env*
+node_modules
+classic*
+extension
+coursework-companion.zip
+tests
+*.test.js
+README.md

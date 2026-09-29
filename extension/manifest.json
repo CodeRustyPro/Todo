@@ -1,0 +1,57 @@
+{
+  "manifest_version": 3,
+  "minimum_chrome_version": "116",
+  "name": "todo \u00b7 quiet coursework",
+  "version": "0.2.1",
+  "description": "Automatically keeps your signed-in PrairieLearn and Canvas coursework beside your thoughts.",
+  "permissions": [
+    "storage",
+    "alarms",
+    "offscreen"
+  ],
+  "host_permissions": [
+    "https://us.prairielearn.com/*",
+    "https://us.prairielearn.org/*",
+    "https://canvas.illinois.edu/*",
+    "https://illinois.instructure.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://coderustypro.github.io/Todo/*",
+        "https://coderustypro.github.io/todo/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*",
+        "https://shahdev.me/Todo/*",
+        "https://www.shahdev.me/Todo/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://us.prairielearn.com/*",
+        "https://us.prairielearn.org/*",
+        "https://canvas.illinois.edu/*",
+        "https://illinois.instructure.com/*"
+      ],
+      "js": [
+        "session.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; img-src 'none'"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Coursework is quietly keeping up"
+  }
+}
